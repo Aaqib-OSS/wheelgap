@@ -1567,6 +1567,35 @@ def test_fix_keeps_one_line_per_file_when_their_pins_differ(capsys, fake_pypi, g
     assert "\nIn d.txt, change the pins to FixMe==1.3.\n" in out
 
 
+def test_fix_counts_a_gap_wheel_per_spelling_as_it_lists_them(capsys, fake_pypi, gap_wheels, tmp_path, monkeypatch):
+    # #868 review: the gap wheel list keeps each spelling of a name apart (each gets its own hash hint), so the
+    # summary counts them apart too.
+    monkeypatch.chdir(tmp_path)
+    gap_wheels.add("nowheels", "0.9", FT_WHEEL, target="3.14t win-arm64")
+    for folder, name in {"a": "NoWheels", "b": "nowheels"}.items():
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "requirements.txt").write_text(f"{name}==0.9\n", encoding="utf-8")
+    _, out, _ = run(capsys, "a/requirements.txt", "b/requirements.txt", "-p", "3.14t", "-t", "win-arm64", "--fix")
+    assert "\n  NoWheels 0.9: win-arm64\n  nowheels 0.9: win-arm64\n" in out
+    assert f"\n{summary(2, 0, 2, 0)}\n" in out
+
+
+def test_fix_says_a_shared_include_line_once(capsys, fake_pypi, gap_wheels, tmp_path, monkeypatch):
+    # #868 review: input a has a -c constraint that holds laggard back, so it keeps its own lines, which name the -r
+    # include both inputs share; b's shared line for that include is the same line, said once.
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "common.txt").write_text("fixme==1.0\n", encoding="utf-8")
+    (tmp_path / "c.txt").write_text("laggard<1.3\n", encoding="utf-8")
+    for folder, text in {
+        "a": "-c ../c.txt\n-r ../common.txt\nlaggard==1.0\n",
+        "b": "-r ../common.txt\n",
+    }.items():
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "requirements.txt").write_text(text, encoding="utf-8")
+    _, out, _ = run(capsys, "a/requirements.txt", "b/requirements.txt", "-p", "3.14t", "-t", "win-arm64", "--fix")
+    assert out.count("change the pins to fixme==1.3.") == 1
+
+
 def test_fix_counts_an_upgrade_once_per_line_when_each_file_has_a_note(
     capsys, fake_pypi, gap_wheels, tmp_path, monkeypatch
 ):

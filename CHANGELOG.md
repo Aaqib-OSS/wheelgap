@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `--fix` lists and counts a package that two requirements files pin at the same version once: the summary said "4 can be fixed by upgrading" for 3 listed packages, and each file got its own copy of the same line. Files that need the same change now share one line that names them all ("In `a/requirements.txt` and `b/requirements.txt`, change the pins to …", or "… pin hashes, so … regenerate each"); a file with more to change keeps its own line. `--json` is unchanged. (#951, finishing #872 by [@Aadithya-kl](https://github.com/Aadithya-kl))
+- `--fix` lists and counts a package that two requirements files pin at the same version once: the summary said "4 can be fixed by upgrading" for 3 listed packages, and each file got its own copy of the same line. Files that need the same change now share one line that names them all ("In `a/requirements.txt` and `b/requirements.txt`, change the pins to …", or "… pin hashes, so … regenerate each"); a file with more to change keeps its own line, and so does an upgrade whose note names the file (its own `-c` constraint or range), which is then counted once per file. `--json` is unchanged. (#951, finishing #872 by [@Aadithya-kl](https://github.com/Aadithya-kl))
 
 ## 0.18.0 (2026-12-04)
 

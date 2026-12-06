@@ -1311,7 +1311,9 @@ def _once(cells: list[Cell]) -> list[Cell]:
     for c in cells:
         # An upgrade is listed once per note too (_lines), and a requirements file's notes name the file.
         notes = _notes(c, _plain) if c.kind == UPGRADE else ()
-        key = (c.row.package.key, c.row.package.version, c.target, c.kind, c.reason, c.version, notes)
+        # The gap wheel list keeps each spelling of a name apart (each gets its own hash hint), so count them apart.
+        name = c.row.package.name if c.kind == GAP_WHEEL else c.row.package.key
+        key = (name, c.row.package.version, c.target, c.kind, c.reason, c.version, notes)
         seen.setdefault(key, c)
     return list(seen.values())
 
@@ -2237,6 +2239,8 @@ def _lines(
                 shared[key].append(file)
     for i, key in slots:
         ways[i] = _requirements_line(key, shared[key], code)
+    # A file a shared line names (a -r include) may also be in another input's own lines: say it once.
+    ways = list(dict.fromkeys(ways))
     for name in split:
         ways.append(_split_line(name, [c for c in upgrades if c.row.package.name == name], multi_py, code))
     if upgrades:
