@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `wheelgap lockdown --write` can apply a complete uv plan to the project's `uv.toml` or `[tool.uv]` settings without reformatting unrelated TOML. It refuses unsafe or incomplete writes and leaves the file unchanged. (#976, thanks [@kunalkshah1](https://github.com/kunalkshah1))
 - The weekly accuracy benchmark's uv range check now confirms the release a Requires-Python refusal names is the one uv picks, that an older-release refusal matches an older uv pick, and counts uv finding no wheel for the range as agreeing with a `missing` answer. (#977, thanks [@GabrielVarao](https://github.com/GabrielVarao))
 - `--dockerfile-inputs` checks the direct dependencies in the copied `pyproject.toml` for `RUN pip install .` (with or without `--no-cache-dir`). The local project's own wheel and isolated build requirements aren't checked, and a `pyproject.toml` with uv settings that pip ignores (`exclude-newer`, `[tool.uv.sources]`, uv's build restrictions or index settings) is refused. (#975, thanks [@kunalkshah1](https://github.com/kunalkshah1))
 - `--dockerfile-inputs` reads `pip install` lines with the PyTorch index and supported options such as `--no-cache-dir` or `--progress-bar off`. The packages on those lines are still reported as `unknown`. (#962, thanks [@maoji-y](https://github.com/maoji-y))
