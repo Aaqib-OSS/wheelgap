@@ -128,6 +128,108 @@ def _shown(text: str, limit: int) -> str:
     return text if len(text) <= limit else f"{text[: limit - 1]}…"
 
 
+def _bumped(version: Version, drop: bool) -> Version:
+    """The version just above `version`'s release segment: its last component bumped, or the one before that when
+    `drop` (`~=61.0` is >=61.0,<62, so just below 62; `==61.0.*` is >=61.0,<61.1, so just below 61.1). A pre-, post-
+    or dev part doesn't count, as PEP 440 says: `~=2.2.post3` is >=2.2.post3,==2.*."""
+    release = version.release[:-1] if drop else version.release
+    bumped = ".".join(map(str, (*release[:-1], release[-1] + 1)))
+    return Version(f"{version.epoch}!{bumped}" if version.epoch else bumped)
+
+
+# What a refusal says when the setuptools pip builds with isn't known.
+_SETUPTOOLS_UNKNOWN = "so the setuptools pip builds with isn't known, and one older than 61 doesn't read [project]"
+
+# The newest setuptools each older Python can install: every later release's Requires-Python leaves it out (read
+# from PyPI's JSON API on 2026-12-07), and pip's build isolation installs nothing newer there. Python 3.10 and later
+# get 84.2.1 or newer, past every version _setuptools_ceiling's callers compare with (61 and 69.5).
+_SETUPTOOLS_NEWEST = {(3, 6): "59.6.0", (3, 7): "68.0.0", (3, 8): "75.3.4", (3, 9): "82.0.1"}
+
+# [build-system] requires names that register no setuptools plugin that could change the built project's
+# dependencies: setuptools-scm's finalize_distribution_options hook sets the version only, setuptools-rust's adds
+# Rust extensions, scripts and commands; wheel, Cython, NumPy and pybind11 register no setuptools hook at all.
+_SETUPTOOLS_REQUIRES = frozenset(
+    ("setuptools", "wheel", "setuptools-scm", "setuptools-rust", "cython", "numpy", "pybind11")
+)
+
+
+def _setuptools_ceiling(requires: object, python: str | None) -> tuple[Version, bool, str] | None:
+    """The newest setuptools pip's build isolation can install for a project whose [build-system] requires is
+    `requires` (None: no [build-system] table, so pip's default, `setuptools>=40.8.0`), on the image's `python` (X.Y
+    or X.Yt): (version, exclusive, why), where exclusive means just below the version (`<61` installs 60.x at most)
+    and `why` says what sets it. pip installs the newest release the bounds in requires and the Python allow. None
+    when nothing stops it below 84.2.1. Raises ValueError, with the reason, when that setuptools isn't known: the
+    image's Python isn't, requires isn't a list of requirements pip reads, names setuptools by URL or with a marker,
+    bounds it in a way read here as no version, or names a package that may be a setuptools plugin (whose
+    setuptools.finalize_distribution_options entry points run in every build, setup.py or not, and may change the
+    dependencies or require another setuptools)."""
+    match = re.fullmatch(r"(\d+)\.(\d+)t?", python or "")
+    if match is None:
+        raise ValueError(f"the image's Python isn't known, {_SETUPTOOLS_UNKNOWN}")
+    xy = (int(match[1]), int(match[2]))
+    bounds: list[tuple[Version, bool, str]] = []
+    if xy in _SETUPTOOLS_NEWEST:
+        bounds.append((Version(_SETUPTOOLS_NEWEST[xy]), False, f"the newest setuptools Python {python} can install"))
+    elif xy < (3, 10):
+        raise ValueError(f"the newest setuptools Python {python} can install isn't known, {_SETUPTOOLS_UNKNOWN}")
+    if requires is None:
+        return min(bounds, key=lambda bound: (bound[0], not bound[1])) if bounds else None
+    if not isinstance(requires, list):
+        raise ValueError("[build-system] requires isn't a list, which pip refuses to build")
+    names = []
+    for text in requires:
+        try:
+            requirement = Requirement(text) if isinstance(text, str) else None
+        except InvalidRequirement:
+            requirement = None
+        if requirement is None:
+            raise ValueError(f"[build-system] requires {_shown(str(text), 40)!r}, which pip refuses to build")
+        name = canonicalize_name(requirement.name)
+        names.append(name)
+        if name not in _SETUPTOOLS_REQUIRES:
+            raise ValueError(
+                f"[build-system] requires {_shown(text, 40)}, which may register setuptools plugins "
+                "(setuptools.finalize_distribution_options entry points) that change the dependencies"
+            )
+        if requirement.url is not None:
+            why = _SETUPTOOLS_UNKNOWN if name == "setuptools" else "and it may register setuptools plugins"
+            raise ValueError(f"[build-system] requires {name} by URL, which may be any build of it, {why}")
+        if name != "setuptools":
+            continue
+        if requirement.marker is not None:
+            raise ValueError(f"[build-system] requires setuptools with an environment marker, {_SETUPTOOLS_UNKNOWN}")
+        for spec in requirement.specifier:
+            why = f"[build-system] requires setuptools{spec}"
+            if spec.operator == "===":
+                raise ValueError(
+                    f"{why}, which matches only a release whose version is written exactly {spec.version!r}, "
+                    f"{_SETUPTOOLS_UNKNOWN}"
+                )
+            if spec.operator in (">", ">=", "!="):
+                continue
+            try:
+                if spec.operator == "==" and spec.version.endswith(".*"):
+                    bounds.append((_bumped(Version(spec.version[:-2]), drop=False), True, why))
+                elif spec.operator == "~=":
+                    bounds.append((_bumped(Version(spec.version), drop=True), True, why))
+                else:  # <, <=, ==
+                    bounds.append((Version(spec.version), spec.operator == "<", why))
+            except (InvalidVersion, IndexError):
+                raise ValueError(f"{why}, which isn't read here as a version, {_SETUPTOOLS_UNKNOWN}") from None
+    if "setuptools" not in names:
+        raise ValueError("[build-system] requires doesn't name setuptools, so pip has none to build with")
+    return min(bounds, key=lambda bound: (bound[0], not bound[1])) if bounds else None
+
+
+def _ceiling_below(ceiling: tuple[Version, bool, str] | None, target: str) -> bool:
+    """Whether the setuptools ceiling _setuptools_ceiling returned stays below `target`: an exclusive bound just
+    below its version is below the target as soon as the version reaches it (`<61` installs 60.x, below 61)."""
+    if ceiling is None:
+        return False
+    version, exclusive, _ = ceiling
+    return version <= Version(target) if exclusive else version < Version(target)
+
+
 class UnknownImageError(DockerfileError):
     """The Dockerfile is one Docker reads, but its final image isn't one wheelgap knows the Python and platform of:
     not an official python or Astral uv image, a tag that names no Python, or a FROM using a build argument wheelgap
@@ -5766,18 +5868,36 @@ def _dockerfile_requirements(
         build_system = table(data, "build-system") or {}
         backend = build_system.get("build-backend")
         project = table(data, "project") or {}
-        if (backend is None or (isinstance(backend, str) and backend.split(".")[0] == "setuptools")) and (
-            "dependencies" not in project
-        ):
-            # setuptools up to 68.2 installs the install_requires of a setup.py or setup.cfg when [project] has no
-            # dependencies key (warning only that it would be ignored later); 69.0 fails, and 69.5 and later ignore
-            # it. pip builds with whatever setuptools [build-system] requires allows (#988).
-            for setup_file in ("setup.py", "setup.cfg"):
-                if held := folder_may_hold(folder, setup_file, install):
-                    return (
-                        f"[project] names no dependencies, and setuptools up to 68.2 installs the install_requires "
-                        f"of a {setup_file} beside pyproject.toml instead, and {held[0]}"
-                    )
+        requires = build_system.get("requires")
+        if backend is None or (isinstance(backend, str) and backend.split(".")[0] == "setuptools"):
+            # setuptools reads [project] from 61.0 only: an older one builds from setup.py/setup.cfg alone, so the
+            # built project gets their install_requires instead of [project]'s dependencies, or none without them
+            # (checked with `pip install --dry-run --report .` on 59.6.0; #988). 61 to 68.2 still install a
+            # setup.py's or setup.cfg's install_requires when [project] names no dependencies (warning only that it
+            # would be ignored later); 69.0 to 69.4 fail the build; 69.5 and later ignore it. pip's build isolation
+            # installs the newest release requires and the image's Python allow (3.6 stops at 59.6.0, 3.7 at
+            # 68.0.0), so a bound in requires or an old Python keeps an old one in play.
+            if "build-system" in data and "requires" not in build_system:
+                return "[build-system] has no requires, which pip refuses to build"
+            try:
+                ceiling = _setuptools_ceiling(build_system.get("requires"), image_python)
+            except ValueError as e:
+                return str(e)
+            if _ceiling_below(ceiling, "61.0.0"):
+                assert ceiling is not None
+                return (
+                    f"pip builds with a setuptools older than 61 ({ceiling[2]}), which doesn't read [project] and "
+                    "installs a setup.py's or setup.cfg's install_requires instead, or none"
+                )
+            if "dependencies" not in project and _ceiling_below(ceiling, "69.5.0"):
+                assert ceiling is not None
+                for setup_file in ("setup.py", "setup.cfg"):
+                    if held := folder_may_hold(folder, setup_file, install):
+                        return (
+                            f"[project] names no dependencies, and the setuptools pip builds with ({ceiling[2]}) "
+                            f"may install the install_requires of a {setup_file} beside pyproject.toml instead "
+                            f"(setuptools 61 to 68.2 do; 69.0 to 69.4 fail the build), and {held[0]}"
+                        )
         if not isinstance(backend, str):
             return None
         if backend.split(".")[0] == "pdm":
@@ -5793,7 +5913,6 @@ def _dockerfile_requirements(
                     f"pdm-backend runs a pdm_build.py beside pyproject.toml, which may change the dependencies, and "
                     f"{held[0]}"
                 )
-            requires = build_system.get("requires")
             if not isinstance(requires, list):
                 return "pdm-backend's [build-system] requires isn't a list"
             for text in requires:
