@@ -755,8 +755,14 @@ def test_lockdown_with_compare_to_adds_the_plan(run):
 
 def test_the_action_routes_lockdown_to_the_compare_step():
     text = (ROOT / "action.yml").read_text(encoding="utf-8")
-    assert "      if: inputs.compare-to == '' && (inputs.lockdown == 'false' || inputs.lockdown == '')\n" in text
-    assert "      if: inputs.compare-to != '' || (inputs.lockdown != 'false' && inputs.lockdown != '')\n" in text
+    assert (
+        "      if: inputs.compare-to == '' && (inputs.lockdown == 'false' || inputs.lockdown == '')"
+        " && (inputs.watch == 'false' || inputs.watch == '')\n"
+    ) in text
+    assert (
+        "      if: (inputs.compare-to != '' || (inputs.lockdown != 'false' && inputs.lockdown != ''))"
+        " && (inputs.watch == 'false' || inputs.watch == '')\n"
+    ) in text
     assert "        WHEELGAP_LOCKDOWN: ${{ inputs.lockdown }}\n" in text
 
 
