@@ -2,6 +2,7 @@
 
 import io
 import tomllib
+from pathlib import Path
 
 import pytest
 from conftest import FIXTURES
@@ -294,3 +295,62 @@ def test_a_folder_named_init_is_still_an_input(fake_pypi, tmp_path, monkeypatch,
     assert cli.main(["init", "-p", "3.13", "-t", "linux-x86_64"]) == 0
     assert "requirements.txt · 1 package" in capsys.readouterr().out
     assert fake_pypi == ["https://pypi.org/pypi/purewheel/3.1/json"]
+
+
+def test_init_no_action_writes_hash_pinned_read_only_workflow(tmp_path):
+    root = uv_project(tmp_path)
+
+    assert cli.main(["init", str(root), "--no-action", "--yes"]) == 0
+
+    workflow = (root / init.WORKFLOW).read_text(encoding="utf-8")
+    assert "uses: wheelgap/wheelgap@" not in workflow
+    assert "pull-requests: write" not in workflow
+    assert "contents: read" in workflow
+    assert "persist-credentials: false" in workflow
+    assert "--require-hashes --only-binary=:all:" in workflow
+    assert "wheelgap==0.19.0 --hash=sha256:" in workflow
+    assert "packaging==26.3 --hash=sha256:" in workflow
+    assert "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" in workflow
+    assert 'old="${parents[0]}:./$lockfile"' in workflow
+    assert "base.sha" not in workflow
+    assert 'wheelgap.diff "$old" "./$lockfile"' in workflow
+    assert 'exit "$result"' in workflow
+    assert (root / "pyproject.toml").read_bytes().startswith(PYPROJECT)
+
+
+def test_init_no_action_workflow_is_read_by_the_strict_yaml_reader(tmp_path):
+    from wheelgap.suggest_targets import Suggestions, read_workflow_text
+
+    p = init.plan(uv_project(tmp_path), [], [], no_action=True)
+    found = Suggestions()
+    assert p.workflow is not None
+    read_workflow_text(p.workflow, "wheelgap.yml", found)
+    assert found.unreadable == []
+
+
+def test_docs_no_action_workflow_matches_the_generated_one():
+    # docs/ci.md shows the uv.lock workflow; it must not drift from what init --no-action writes.
+    docs = (Path(__file__).parent.parent / "docs" / "ci.md").read_text(encoding="utf-8")
+    assert init._plain_workflow("uv.lock") in docs
+
+
+def test_init_no_action_keeps_explicit_targets_without_pyproject(tmp_path, capsys):
+    root = repo(tmp_path)
+    (root / "requirements.txt").write_text("packaging==26.3\n", encoding="utf-8")
+
+    assert cli.main(["init", str(root), "--no-action", "--dry-run", "-p", "3.13", "-t", "linux-x86_64"]) == 0
+
+    out = capsys.readouterr().out
+    assert 'wheelgap.diff "$old" "./$lockfile" -t linux-x86_64 -p 3.13' in out
+    assert not (root / init.WORKFLOW).exists()
+
+
+def test_init_no_action_does_not_change_gitlab_only_project(tmp_path, capsys):
+    root = uv_project(tmp_path, ci=None)
+    (root / ".gitlab-ci.yml").write_text("test:\n  script: python -V\n", encoding="utf-8")
+
+    assert cli.main(["init", str(root), "--no-action", "--yes", "-p", "3.13", "-t", "linux-x86_64"]) == 2
+
+    assert "GitLab-only project" in capsys.readouterr().err
+    assert (root / "pyproject.toml").read_bytes() == PYPROJECT
+    assert not (root / init.WORKFLOW).exists()
