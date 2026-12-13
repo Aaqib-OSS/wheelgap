@@ -20,6 +20,7 @@ INDEX = "https://wheelgap.github.io/wheels/simple/"
 DOWNLOAD = "https://github.com/wheelgap/wheels/releases/download/gap-wheels/"
 FT_WHEEL = "nowheels-0.9-cp314-cp314t-win_arm64.whl"
 NOWHEELS = ["nowheels==0.9", "-p", "3.14t", "-t", "win-arm64"]
+SDIST_ONLY = "publishes no wheel for any Python or platform, only its sdist (every install builds it)"
 NOTHING_FITS = "wheelgap: note: --fix: no wheel on the gap wheel list fetched at "
 UNREADABLE = "wheelgap: note: couldn't read the gap wheel list, so --fix suggests no gap wheels"
 FIX_HINT = (
@@ -536,7 +537,7 @@ def test_unreadable_list_is_a_note_with_the_same_exit_code(capsys, fake_pypi, ga
     code, out, err = run(capsys, *NOWHEELS, "--fix")
     assert code == code_plain == 1
     assert out == without_fix_hint(out_plain) + (
-        f"\n{summary(1, 0, 0, 1)}\n\nNo fix yet:\n  nowheels 0.9: no newer release has a wheel for win-arm64\n"
+        f"\n{summary(1, 0, 0, 1)}\n\nNo fix yet:\n  nowheels 0.9: {SDIST_ONLY}\n"
     )
     assert UNREADABLE in err and NOTHING_FITS not in err
     _, out, err = run(capsys, *NOWHEELS, "--fix", "-q")
@@ -4405,3 +4406,33 @@ def test_fix_uv_lock_held_back_on_one_python_lands_for_all(
         assert fixes["3.13 win-arm64"]["version"] == "2.0"
         assert fixes["3.14 win-arm64"]["kind"] == "none" and fixes["3.14 win-arm64"]["reason"] == "held_back"
         assert step["command"] == ["uv", "lock", "--upgrade-package", "childpkg"]
+
+
+def test_a_release_with_only_an_sdist_says_so(capsys, fake_pypi):
+    # #1065: no other Python or platform helps either, so the line names none; a package with wheels for other
+    # targets (fastlib, winonly) keeps "no newer release has a wheel for ...".
+    args = ["nowheels==0.9", "fastlib==2.0.0", "winonly==311", "-p", "3.14", "-t", "win-arm64", "-t", "linux-x86_64"]
+    _, out, _ = run(capsys, *args, "--fix")
+    assert f"  nowheels 0.9: {SDIST_ONLY}\n" in out
+    assert "nowheels 0.9: no newer release" not in out
+    assert "  fastlib 2.0.0: no newer release has a wheel for win-arm64, linux-x86_64\n" in out
+    assert "  winonly 311: no newer release has a wheel for win-arm64, linux-x86_64\n" in out
+
+    code, data, _ = gap_wheels_json(capsys, *args, "--fix")
+    fixes = {p["name"]: p["fix"] for p in data["packages"] if "fix" in p}
+    assert {t: c["reason"] for t, c in fixes["nowheels"].items()} == {
+        "win-arm64": "sdist_only",
+        "linux-x86_64": "sdist_only",
+    }
+    assert {c["reason"] for c in fixes["fastlib"].values()} == {"no_newer_release"}
+    assert {c["reason"] for c in fixes["winonly"].values()} == {"no_newer_release"}
+    assert data["fix_summary"]["none"] == 6  # still counted as no fix
+
+
+def test_a_row_another_target_can_fix_keeps_the_usual_line(capsys, fake_pypi, gap_wheels):
+    # #1065: nowheels publishes only an sdist, but a gap wheel fills 3.14t, so "no Python or platform helps" would be
+    # wrong: the unfixed target is named as usual.
+    gap_wheels.add("nowheels", "0.9", "nowheels-0.9-cp314-cp314t-win_arm64.whl", sha256="cd" * 32)
+    _, out, _ = run(capsys, *NOWHEELS, "-p", "3.14", "--fix")
+    assert "  nowheels 0.9: no newer release has a wheel for 3.14 win-arm64\n" in out
+    assert SDIST_ONLY not in out
